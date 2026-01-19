@@ -1,0 +1,136 @@
+x-airflow-common: &airflow-common
+  build: .
+  environment:
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__API__AUTH_BACKENDS: airflow.api.auth.backend.basic_auth
+
+    AIRFLOW__WEBSERVER__SECRET_KEY: "urbanmove_secret_key_change_me"
+
+    JAVA_HOME: /usr/lib/jvm/java-17-openjdk-amd64
+
+  volumes:
+    - ./airflow/dags:/opt/airflow/dags
+    - ./airflow/logs:/opt/airflow/logs
+    - ./spark/jobs:/opt/spark/jobs
+    - ./data:/data
+    - ./sql:/opt/airflow/sql:ro
+  user: "${AIRFLOW_UID:-50000}:0"
+  depends_on:
+    postgres:
+      condition: service_healthy
+  networks:
+    - urbanmove-network
+
+services:
+  postgres:
+    image: postgres:15
+    container_name: urbanmove-postgres
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 10s
+      retries: 5
+    restart: always
+    networks:
+      - urbanmove-network
+
+  spark-master:
+    image: apache/spark:3.5.1
+    container_name: spark-master
+    user: "0:0"
+    environment:
+      - SPARK_MODE=master
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.master.Master", "--host", "spark-master", "--port", "7077", "--webui-port", "8080"]
+    ports:
+      - "7077:7077"
+      - "8081:8080"
+    volumes:
+      - ./spark/jobs:/opt/spark/jobs
+      - ./data:/data
+    networks:
+      - urbanmove-network
+    restart: always
+
+  spark-worker:
+    image: apache/spark:3.5.1
+    container_name: spark-worker
+    user: "0:0"
+    depends_on:
+      - spark-master
+    environment:
+      - SPARK_MODE=worker
+      - SPARK_MASTER_URL=spark://spark-master:7077
+      - SPARK_WORKER_CORES=2
+      - SPARK_WORKER_MEMORY=2g
+    command: ["/opt/spark/bin/spark-class", "org.apache.spark.deploy.worker.Worker", "spark://spark-master:7077"]
+    volumes:
+      - ./spark/jobs:/opt/spark/jobs
+      - ./data:/data
+    networks:
+      - urbanmove-network
+    restart: always
+
+
+
+  airflow-init:
+    <<: *airflow-common
+    container_name: urbanmove-airflow-init
+    entrypoint: /bin/bash
+    command: >
+      -c "
+      mkdir -p /data/raw /data/curated &&
+      chmod -R 777 /data &&
+      airflow db migrate &&
+      airflow users create
+        --username airflow
+        --password airflow
+        --firstname Admin
+        --lastname User
+        --role Admin
+        --email admin@example.com || true &&
+
+      airflow connections delete spark_default || true &&
+      airflow connections add spark_default
+        --conn-type spark
+        --conn-host spark://spark-master
+        --conn-port 7077 &&
+
+      airflow connections delete urbanmove_postgres || true &&
+      airflow connections add urbanmove_postgres
+        --conn-type postgres
+        --conn-host postgres
+        --conn-schema airflow
+        --conn-login airflow
+        --conn-password airflow
+        --conn-port 5432
+      "
+
+  airflow-webserver:
+    <<: *airflow-common
+    container_name: urbanmove-airflow-webserver
+    command: airflow webserver
+    ports:
+      - "8080:8080"
+    restart: always
+
+  airflow-scheduler:
+    <<: *airflow-common
+    container_name: urbanmove-airflow-scheduler
+    command: airflow scheduler
+    restart: always
+
+volumes:
+  postgres-data:
+
+networks:
+  urbanmove-network:
+    driver: bridge
