@@ -1,4 +1,4 @@
-# UrbanMove Analytics — NYC Taxi ETL (Airflow + Spark + Postgres)
+# UrbanMove Analytics NYC Taxi ETL - January 2021 only (Airflow + Spark + Postgres)
 
 Pipeline ETL con Airflow (orquestación), Spark (transformaciones) y Postgres (almacenamiento de KPIs) ejecutándose en Docker.
 
